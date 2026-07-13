@@ -1,25 +1,30 @@
 #pragma once
 
-#include "PluginProcessor.h"
-#include "BinaryData.h"
-#include "melatonin_inspector/melatonin_inspector.h"
+#include <juce_gui_extra/juce_gui_extra.h>
 
-//==============================================================================
-class PluginEditor : public juce::AudioProcessorEditor
+#include "PluginProcessor.h"
+
+class PluginEditor final : public juce::AudioProcessorEditor,
+                           private juce::Timer
 {
 public:
-    explicit PluginEditor (PluginProcessor&);
+    explicit PluginEditor (PluginProcessor& pluginProcessor);
     ~PluginEditor() override;
 
-    //==============================================================================
-    void paint (juce::Graphics&) override;
+    void paint (juce::Graphics& graphics) override;
     void resized() override;
 
 private:
-    // This reference is provided as a quick way for your editor to
-    // access the processor object that created it.
+    void timerCallback() override;
+    juce::var midiEventToVar (const PluginProcessor::MidiEvent& event) const;
+
     PluginProcessor& processorRef;
-    std::unique_ptr<melatonin::Inspector> inspector;
-    juce::TextButton inspectButton { "Inspect the UI" };
+
+#if JUCE_WEB_BROWSER
+    std::unique_ptr<juce::WebBrowserComponent> webView;
+#else
+    juce::Label fallbackLabel;
+#endif
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
 };

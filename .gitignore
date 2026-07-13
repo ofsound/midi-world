@@ -28,3 +28,8 @@ cmake-build-debug
 cmake-build-release
 cmake-build-relwithdebinfo
 packaging/Output/*
+
+# WebView frontend build products
+ui/node_modules/
+ui/dist/
+assets/webview/ui.zip
