@@ -3,14 +3,38 @@ cmake_minimum_required(VERSION 3.25)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake" "${CMAKE_CURRENT_SOURCE_DIR}/cmake_project")
 include(PamplejuceVersion)
 include(CPM)
-include(PamplejuceMacOS)
+
+# The shared Pamplejuce helper forces a macOS deployment target, which is not
+# valid when cross-compiling for iOS. Keep that helper unchanged and configure
+# the iOS minimum here so a clean checkout remains reproducible.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum supported iOS version")
+    endif()
+
+    set(CMAKE_XCODE_GENERATE_SCHEME OFF)
+else()
+    include(PamplejuceMacOS)
+endif()
+
 include(JUCEDefaults)
 
 set(PROJECT_NAME "MidiWorld")
 set(PRODUCT_NAME "midi world")
 set(COMPANY_NAME "ofsound")
 set(BUNDLE_ID "com.ofsound.midiworld")
-set(FORMATS Standalone AU VST3 AUv3)
+
+# iOS ships a containing app with an embedded AUv3 extension. Desktop-only
+# formats remain enabled for the normal macOS build.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(FORMATS Standalone AUv3)
+    set(MIDI_WORLD_COPY_PLUGIN_AFTER_BUILD FALSE)
+    set(MIDI_WORLD_TARGETED_DEVICE_FAMILY "2")
+else()
+    set(FORMATS Standalone AU VST3 AUv3)
+    set(MIDI_WORLD_COPY_PLUGIN_AFTER_BUILD TRUE)
+    set(MIDI_WORLD_TARGETED_DEVICE_FAMILY "1,2")
+endif()
 
 set(CMAKE_POLICY_DEFAULT_CMP0141 NEW CACHE STRING "" FORCE)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded CACHE STRING "" FORCE)
@@ -20,12 +44,30 @@ project(${PROJECT_NAME} VERSION ${CURRENT_VERSION})
 include(PamplejuceLog)
 
 add_subdirectory(JUCE)
-add_subdirectory(modules/clap-juce-extensions EXCLUDE_FROM_ALL)
+
+# CLAP is a desktop format and its wrapper is not part of the iOS app.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_subdirectory(modules/clap-juce-extensions EXCLUDE_FROM_ALL)
+endif()
 
 juce_add_plugin("${PROJECT_NAME}"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png"
+
     COMPANY_NAME "${COMPANY_NAME}"
     BUNDLE_ID "${BUNDLE_ID}"
-    COPY_PLUGIN_AFTER_BUILD TRUE
+    COPY_PLUGIN_AFTER_BUILD ${MIDI_WORLD_COPY_PLUGIN_AFTER_BUILD}
+
+    TARGETED_DEVICE_FAMILY ${MIDI_WORLD_TARGETED_DEVICE_FAMILY}
+    IPHONE_SCREEN_ORIENTATIONS
+        UIInterfaceOrientationPortrait
+        UIInterfaceOrientationPortraitUpsideDown
+        UIInterfaceOrientationLandscapeLeft
+        UIInterfaceOrientationLandscapeRight
+    IPAD_SCREEN_ORIENTATIONS
+        UIInterfaceOrientationPortrait
+        UIInterfaceOrientationPortraitUpsideDown
+        UIInterfaceOrientationLandscapeLeft
+        UIInterfaceOrientationLandscapeRight
 
     NEEDS_WEB_BROWSER TRUE
     NEEDS_WEBVIEW2 TRUE
@@ -44,9 +86,11 @@ juce_add_plugin("${PROJECT_NAME}"
 
 add_library(SharedCode INTERFACE)
 
-clap_juce_extensions_plugin(TARGET "${PROJECT_NAME}"
-    CLAP_ID "${BUNDLE_ID}"
-    CLAP_FEATURES note-effect analyzer)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    clap_juce_extensions_plugin(TARGET "${PROJECT_NAME}"
+        CLAP_ID "${BUNDLE_ID}"
+        CLAP_FEATURES note-effect analyzer)
+endif()
 
 include(SharedCodeDefaults)
 
@@ -62,7 +106,24 @@ if(TARGET WebViewUIBuild)
     add_dependencies(Assets WebViewUIBuild)
 endif()
 
-include(XcodePrettify)
+# The desktop helper assigns plugin schemes to the macOS AudioPluginHost. On
+# iOS, generate only the two useful device schemes without that executable.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    foreach(target Standalone AUv3)
+        if(TARGET "${PROJECT_NAME}_${target}")
+            set_target_properties("${PROJECT_NAME}_${target}" PROPERTIES
+                FOLDER "Targets"
+                XCODE_GENERATE_SCHEME ON)
+        endif()
+    endforeach()
+
+    # The AUv3 is already signed before Xcode embeds it in the containing app.
+    # Do not ask the copy phase to strip that signed extension.
+    set_target_properties("${PROJECT_NAME}_Standalone" PROPERTIES
+        XCODE_ATTRIBUTE_COPY_PHASE_STRIP NO)
+else()
+    include(XcodePrettify)
+endif()
 
 target_compile_definitions(SharedCode
     INTERFACE
@@ -92,18 +153,26 @@ target_link_libraries(SharedCode
 target_link_libraries("${PROJECT_NAME}" PRIVATE SharedCode)
 
 # Intel IPP is intentionally omitted: midi world has no audio DSP.
-include(Tests)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    include(Tests)
+endif()
 
 option(MIDI_WORLD_WARNINGS_AS_ERRORS "Treat warnings in owned targets as errors" ON)
 if(MIDI_WORLD_WARNINGS_AS_ERRORS)
     if(MSVC)
         target_compile_options(SharedCode INTERFACE /WX)
-        target_compile_options(Tests PRIVATE /WX)
+        if(TARGET Tests)
+            target_compile_options(Tests PRIVATE /WX)
+        endif()
     else()
         target_compile_options(SharedCode INTERFACE -Werror)
-        target_compile_options(Tests PRIVATE -Werror)
+        if(TARGET Tests)
+            target_compile_options(Tests PRIVATE -Werror)
+        endif()
     endif()
 endif()
 
-include(Benchmarks)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    include(Benchmarks)
+endif()
 include(GitHubENV)
