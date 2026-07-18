@@ -12,6 +12,28 @@ import type { VisualizerScene } from "./types";
 import type { MidiState } from "../useMidiState";
 import type { MidiMapping, ResolvedParams } from "../MidiMapper";
 
+export interface CymaticsSettings {
+  speedScale: number;
+  patternScale: number;
+  trailFade: number;
+  lineWidthScale: number;
+  detailScale: number;
+  phaseMotion: number;
+  morphSeconds: number;
+  innerStrength: number;
+}
+
+export const DEFAULT_CYMATICS_SETTINGS: CymaticsSettings = {
+  speedScale: 1,
+  patternScale: 1,
+  trailFade: 1,
+  lineWidthScale: 1,
+  detailScale: 1,
+  phaseMotion: 1,
+  morphSeconds: 0.4,
+  innerStrength: 1,
+};
+
 // Animated state that GSAP targets
 interface CurveState {
   freqX: number;
@@ -63,6 +85,11 @@ export class CymaticsGeometry implements VisualizerScene {
   private prevNoteKey = "";
   private canvas: HTMLCanvasElement | null = null;
   private contextLost = false;
+  private settings: CymaticsSettings = { ...DEFAULT_CYMATICS_SETTINGS };
+
+  setSettings(settings: CymaticsSettings) {
+    this.settings = { ...settings };
+  }
 
   // Animated state tweened by GSAP
   private curve: CurveState = {
@@ -124,7 +151,7 @@ export class CymaticsGeometry implements VisualizerScene {
     const intensity = resolved.intensity ?? 0.5;
     const sizeScale = resolved.size ?? 0.7;
 
-    this.time += dt * speedMul;
+    this.time += dt * speedMul * this.settings.speedScale;
 
     // Derive Lissajous ratios from intervals between active notes
     const notes = [...state.activeNotes.keys()].sort((a, b) => a - b);
@@ -135,28 +162,43 @@ export class CymaticsGeometry implements VisualizerScene {
       const target = this.computeTargetCurve(notes, resolved);
       gsap.to(this.curve, {
         ...target,
-        duration: 0.4,
+        duration: this.settings.morphSeconds,
         ease: "power2.out",
         overwrite: true,
       });
     }
 
     // Trail effect — semi-transparent overlay each frame
-    c.fillStyle = `rgba(15, 15, 15, ${this.curve.trailAlpha})`;
+    const trailAlpha = Math.min(
+      1,
+      this.curve.trailAlpha * this.settings.trailFade,
+    );
+    c.fillStyle = `rgba(15, 15, 15, ${trailAlpha})`;
     c.fillRect(0, 0, this.w, this.h);
 
     // Draw Lissajous curve
     const cx = this.w / 2;
     const cy = this.h / 2;
-    const ax = this.curve.amplitudeX * Math.min(this.w, this.h) * sizeScale;
-    const ay = this.curve.amplitudeY * Math.min(this.w, this.h) * sizeScale;
+    const ax =
+      this.curve.amplitudeX *
+      Math.min(this.w, this.h) *
+      sizeScale *
+      this.settings.patternScale;
+    const ay =
+      this.curve.amplitudeY *
+      Math.min(this.w, this.h) *
+      sizeScale *
+      this.settings.patternScale;
     // Cap subdivisions: 300 gives excellent visual quality at a fraction of the
     // cost (previously 600-1000, causing ~60 k sin/cos ops/frame on high intensity).
-    const steps = Math.round(200 + intensity * 200);  // 200-400 range
+    const steps = Math.max(
+      24,
+      Math.round((200 + intensity * 200) * this.settings.detailScale),
+    );
 
     const l = 40 + brightness * 40;
     c.strokeStyle = `hsl(${this.curve.hue * 360}, 75%, ${l}%)`;
-    c.lineWidth = this.curve.lineWidth;
+    c.lineWidth = this.curve.lineWidth * this.settings.lineWidthScale;
     c.globalAlpha = 0.6 + brightness * 0.4;
 
     // Use Path2D for faster replay on browsers that cache it.
@@ -166,11 +208,19 @@ export class CymaticsGeometry implements VisualizerScene {
       const x =
         cx +
         ax *
-        Math.sin(this.curve.freqX * t + this.curve.phaseX + this.time * 0.5);
+        Math.sin(
+          this.curve.freqX * t +
+            this.curve.phaseX +
+            this.time * 0.5 * this.settings.phaseMotion,
+        );
       const y =
         cy +
         ay *
-        Math.sin(this.curve.freqY * t + this.curve.phaseY + this.time * 0.3);
+        Math.sin(
+          this.curve.freqY * t +
+            this.curve.phaseY +
+            this.time * 0.3 * this.settings.phaseMotion,
+        );
 
       if (i === 0) path.moveTo(x, y);
       else path.lineTo(x, y);
@@ -179,9 +229,13 @@ export class CymaticsGeometry implements VisualizerScene {
 
     // Secondary layer — subtle inner pattern at higher density
     if (state.density > 4) {
-      c.globalAlpha = Math.min((state.density - 4) / 10, 0.3);
+      c.globalAlpha = Math.min(
+        1,
+        Math.min((state.density - 4) / 10, 0.3) *
+          this.settings.innerStrength,
+      );
       c.strokeStyle = `hsl(${(this.curve.hue * 360 + 180) % 360}, 60%, ${l * 0.6}%)`;
-      c.lineWidth = 0.5;
+      c.lineWidth = 0.5 * this.settings.lineWidthScale;
       const innerPath = new Path2D();
       for (let i = 0; i <= steps; i++) {
         const t = (i / steps) * Math.PI * 2;
@@ -190,14 +244,20 @@ export class CymaticsGeometry implements VisualizerScene {
           cx +
           ax *
           0.8 *
-          Math.sin(this.curve.freqX * 2 * t + this.time * 0.7) *
+          Math.sin(
+            this.curve.freqX * 2 * t +
+              this.time * 0.7 * this.settings.phaseMotion,
+          ) *
           Math.cos(this.curve.freqY * t);
         const y =
           cy +
           ay *
           0.8 *
           Math.cos(this.curve.freqX * t) *
-          Math.sin(this.curve.freqY * 2 * t + this.time * 0.4);
+          Math.sin(
+            this.curve.freqY * 2 * t +
+              this.time * 0.4 * this.settings.phaseMotion,
+          );
         if (i === 0) innerPath.moveTo(x, y);
         else innerPath.lineTo(x, y);
       }

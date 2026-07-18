@@ -16,6 +16,28 @@ import type { MidiMapping, ResolvedParams } from "../MidiMapper";
 // 12 pitch-class hues evenly distributed around the colour wheel
 const PITCH_HUES = Array.from({ length: 12 }, (_, i) => i / 12);
 
+export interface GeometricOrbitSettings {
+  orbitRadiusScale: number;
+  orbitSpeedScale: number;
+  verticalMotion: number;
+  shapeSpinScale: number;
+  groupRotation: number;
+  meshSizeScale: number;
+  glow: number;
+  releaseSeconds: number;
+}
+
+export const DEFAULT_GEOMETRIC_ORBIT_SETTINGS: GeometricOrbitSettings = {
+  orbitRadiusScale: 1,
+  orbitSpeedScale: 1,
+  verticalMotion: 0.15,
+  shapeSpinScale: 1,
+  groupRotation: 0.1,
+  meshSizeScale: 1,
+  glow: 0.6,
+  releaseSeconds: 0.6,
+};
+
 const GEOMETRY_FACTORIES = [
   () => new THREE.IcosahedronGeometry(0.5, 0),
   () => new THREE.OctahedronGeometry(0.5, 0),
@@ -29,6 +51,8 @@ interface OrbitMesh {
   angle: number;
   radius: number;
   speed: number; // rad/s
+  baseScale: number;
+  releasing: boolean;
   tween: gsap.core.Tween | null;
 }
 
@@ -76,10 +100,36 @@ export class GeometricOrbits implements VisualizerScene {
   private ambientLight = new THREE.AmbientLight(0x333366, 0.8);
   private pointLight = new THREE.PointLight(0xffffff, 1.5, 100);
   private lastNotes = new Set<number>();
+  private settings: GeometricOrbitSettings = {
+    ...DEFAULT_GEOMETRIC_ORBIT_SETTINGS,
+  };
 
   // Pooled geometries (keyed by pitchClass % 4) and materials (keyed by pitchClass)
   private geometryPool = new Map<number, THREE.BufferGeometry>();
   private materialPool = new Map<number, THREE.MeshStandardMaterial>();
+
+  setSettings(settings: GeometricOrbitSettings) {
+    const sizeChanged = settings.meshSizeScale !== this.settings.meshSizeScale;
+    this.settings = { ...settings };
+    for (const material of this.materialPool.values()) {
+      material.emissiveIntensity = settings.glow;
+    }
+    if (sizeChanged) {
+      for (const orbit of this.meshes.values()) {
+        if (orbit.releasing) continue;
+        orbit.tween?.kill();
+        const targetScale = orbit.baseScale * settings.meshSizeScale;
+        orbit.tween = gsap.to(orbit.mesh.scale, {
+          x: targetScale,
+          y: targetScale,
+          z: targetScale,
+          duration: 0.12,
+          ease: "power2.out",
+          overwrite: true,
+        });
+      }
+    }
+  }
 
   private getPooledGeometry(pitchClass: number): THREE.BufferGeometry {
     const key = pitchClass % GEOMETRY_FACTORIES.length;
@@ -99,7 +149,7 @@ export class GeometricOrbits implements VisualizerScene {
         color: new THREE.Color().setHSL(hue, 0.7, 0.45),
         wireframe: true,
         emissive: new THREE.Color().setHSL(hue, 0.9, 0.2),
-        emissiveIntensity: 0.6,
+        emissiveIntensity: this.settings.glow,
       });
       this.materialPool.set(pitchClass, mat);
     }
@@ -171,12 +221,15 @@ export class GeometricOrbits implements VisualizerScene {
 
     // Animate orbits
     for (const [, orb] of this.meshes) {
-      orb.angle += orb.speed * speedMul * dt;
-      orb.mesh.position.x = Math.cos(orb.angle) * orb.radius;
-      orb.mesh.position.z = Math.sin(orb.angle) * orb.radius;
-      orb.mesh.position.y = Math.sin(orb.angle * 0.5) * orb.radius * 0.15;
-      orb.mesh.rotation.x += dt * 0.5;
-      orb.mesh.rotation.y += dt * 0.8;
+      orb.angle +=
+        orb.speed * speedMul * this.settings.orbitSpeedScale * dt;
+      const radius = orb.radius * this.settings.orbitRadiusScale;
+      orb.mesh.position.x = Math.cos(orb.angle) * radius;
+      orb.mesh.position.z = Math.sin(orb.angle) * radius;
+      orb.mesh.position.y =
+        Math.sin(orb.angle * 0.5) * radius * this.settings.verticalMotion;
+      orb.mesh.rotation.x += dt * 0.5 * this.settings.shapeSpinScale;
+      orb.mesh.rotation.y += dt * 0.8 * this.settings.shapeSpinScale;
     }
 
     // Ambient light colour tracks centroid hue
@@ -189,7 +242,7 @@ export class GeometricOrbits implements VisualizerScene {
     this.camera.position.z += (targetDist - this.camera.position.z) * 0.05;
 
     // Slow orbit for the whole group
-    this.orbitGroup.rotation.y += dt * 0.1;
+    this.orbitGroup.rotation.y += dt * this.settings.groupRotation;
 
     this.camera.lookAt(0, 0, 0);
     this.renderer.render(this.scene, this.camera);
@@ -220,26 +273,30 @@ export class GeometricOrbits implements VisualizerScene {
 
     const mesh = new THREE.Mesh(geometry, material);
     const radius = 2 + octave * 1.8;
+    const displayedRadius = radius * this.settings.orbitRadiusScale;
     const startAngle = Math.random() * Math.PI * 2;
     mesh.position.set(
-      Math.cos(startAngle) * radius,
+      Math.cos(startAngle) * displayedRadius,
       0,
-      Math.sin(startAngle) * radius,
+      Math.sin(startAngle) * displayedRadius,
     );
     mesh.scale.setScalar(0.01);
     this.orbitGroup.add(mesh);
 
+    const baseScale = sizeScale * (0.6 + velNorm * 0.8);
     const orb: OrbitMesh = {
       mesh,
       note,
       angle: startAngle,
       radius,
       speed: 0.5 + velNorm * 2,
+      baseScale,
+      releasing: false,
       tween: null,
     };
 
     // Animate scale in with GSAP
-    const targetScale = sizeScale * (0.6 + velNorm * 0.8);
+    const targetScale = baseScale * this.settings.meshSizeScale;
     orb.tween = gsap.to(mesh.scale, {
       x: targetScale,
       y: targetScale,
@@ -256,13 +313,14 @@ export class GeometricOrbits implements VisualizerScene {
     if (!orb) return;
 
     orb.tween?.kill();
+    orb.releasing = true;
     // Store release tween in orb.tween so resetOrbits/dispose can kill it.
     // Mesh stays in meshes until onComplete so dispose() finds it for cleanup.
     const releaseTween = gsap.to(orb.mesh.scale, {
       x: 0,
       y: 0,
       z: 0,
-      duration: 0.6,
+      duration: this.settings.releaseSeconds,
       ease: "power2.in",
       onComplete: () => {
         this.orbitGroup.remove(orb.mesh);

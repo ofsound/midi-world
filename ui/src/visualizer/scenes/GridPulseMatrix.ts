@@ -16,6 +16,28 @@ const COLS = 12; // pitch classes
 const ROWS = 9; // octaves 1–9
 const OCT_OFFSET = 1; // row 0 = octave 1 (MIDI note 12–23)
 
+export interface GridPulseSettings {
+  cellGap: number;
+  roundness: number;
+  pulseSize: number;
+  decayScale: number;
+  rippleReach: number;
+  rippleDelay: number;
+  rippleStrength: number;
+  ringSize: number;
+}
+
+export const DEFAULT_GRID_PULSE_SETTINGS: GridPulseSettings = {
+  cellGap: 3,
+  roundness: 0,
+  pulseSize: 1,
+  decayScale: 1,
+  rippleReach: 2,
+  rippleDelay: 0.06,
+  rippleStrength: 0.6,
+  ringSize: 1.5,
+};
+
 const NOTE_NAMES = [
   "C",
   "C♯",
@@ -75,6 +97,11 @@ export class GridPulseMatrix implements VisualizerScene {
   private lastNotes = new Set<number>();
   private canvas: HTMLCanvasElement | null = null;
   private contextLost = false;
+  private settings: GridPulseSettings = { ...DEFAULT_GRID_PULSE_SETTINGS };
+
+  setSettings(settings: GridPulseSettings) {
+    this.settings = { ...settings };
+  }
 
   init(canvas: HTMLCanvasElement, width: number, height: number) {
     this.canvas = canvas;
@@ -141,9 +168,13 @@ export class GridPulseMatrix implements VisualizerScene {
     ctx.fillStyle = "#0f0f0f";
     ctx.fillRect(0, 0, this.w, this.h);
 
-    const pad = 3;
+    const pad = this.settings.cellGap;
     const cellW = (this.w - pad * (COLS + 1)) / COLS;
     const cellH = (this.h - pad * (ROWS + 1) - 20) / ROWS; // 20 for header
+    const cornerRadius =
+      Math.max(0, Math.min(1, this.settings.roundness)) *
+      Math.min(cellW, cellH) *
+      0.5;
 
     // Column headers (pitch class names)
     ctx.font = `${Math.min(cellW * 0.35, 11)}px monospace`;
@@ -164,21 +195,31 @@ export class GridPulseMatrix implements VisualizerScene {
 
         // Base dim background
         ctx.fillStyle = `rgba(36, 36, 66, ${0.3 + intensity * 0.3})`;
-        ctx.fillRect(x, y, cellW, cellH);
+        this.fillCell(ctx, x, y, cellW, cellH, cornerRadius);
 
         if (cell.brightness > 0.01) {
           // Active cell glow
-          const sz = cell.scale;
+          const sz = Math.max(0, cell.scale * this.settings.pulseSize);
           const insetX = cellW * (1 - sz) * 0.5;
           const insetY = cellH * (1 - sz) * 0.5;
           const l = 30 + cell.brightness * 50;
 
           ctx.fillStyle = `hsla(${cell.hue * 360}, 80%, ${l}%, ${cell.brightness})`;
-          ctx.fillRect(x + insetX, y + insetY, cellW * sz, cellH * sz);
+          this.fillCell(
+            ctx,
+            x + insetX,
+            y + insetY,
+            cellW * sz,
+            cellH * sz,
+            cornerRadius * sz,
+          );
 
           // Ripple ring
           if (cell.ripple > 0.01) {
-            const rippleR = Math.max(cellW, cellH) * cell.ripple * 1.5;
+            const rippleR =
+              Math.max(cellW, cellH) *
+              cell.ripple *
+              this.settings.ringSize;
             ctx.strokeStyle = `hsla(${cell.hue * 360}, 70%, 60%, ${cell.ripple * 0.4})`;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
@@ -225,6 +266,24 @@ export class GridPulseMatrix implements VisualizerScene {
 
   /* ---- internal ---- */
 
+  private fillCell(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: number,
+  ) {
+    if (radius <= 0) {
+      ctx.fillRect(x, y, width, height);
+      return;
+    }
+
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, radius);
+    ctx.fill();
+  }
+
   private triggerCell(note: number, velNorm: number, resolved: ResolvedParams) {
     const col = note % 12;
     const row = Math.floor(note / 12) - OCT_OFFSET;
@@ -243,25 +302,25 @@ export class GridPulseMatrix implements VisualizerScene {
     // Decay via GSAP
     gsap.to(cell, {
       brightness: 0,
-      duration: 0.8 + velNorm * 0.5,
+      duration: (0.8 + velNorm * 0.5) * this.settings.decayScale,
       ease: "power2.out",
       overwrite: true,
     });
     gsap.to(cell, {
       scale: 0,
-      duration: 0.6,
+      duration: 0.6 * this.settings.decayScale,
       ease: "power1.out",
       overwrite: "auto",
     });
     gsap.to(cell, {
       ripple: 0,
-      duration: 1,
+      duration: 1 * this.settings.decayScale,
       ease: "power1.out",
       overwrite: "auto",
     });
 
     // Ripple to adjacent cells
-    const rippleRadius = Math.ceil(velNorm * 2);
+    const rippleRadius = Math.ceil(velNorm * this.settings.rippleReach);
     for (let dr = -rippleRadius; dr <= rippleRadius; dr++) {
       for (let dc = -rippleRadius; dc <= rippleRadius; dc++) {
         if (dr === 0 && dc === 0) continue;
@@ -270,23 +329,26 @@ export class GridPulseMatrix implements VisualizerScene {
         if (nr < 0 || nr >= ROWS) continue;
 
         const dist = Math.sqrt(dr * dr + dc * dc);
-        const delay = dist * 0.06;
+        const delay = dist * this.settings.rippleDelay;
         const falloff = 1 / (1 + dist * 1.5);
         const adj = this.cells[nr][nc];
 
         gsap.to(adj, {
-          brightness: Math.max(adj.brightness, velNorm * falloff * 0.6),
+          brightness: Math.max(
+            adj.brightness,
+            velNorm * falloff * this.settings.rippleStrength,
+          ),
           hue,
           scale: sizeTarget * falloff,
-          duration: 0.15,
+          duration: 0.15 * this.settings.decayScale,
           delay,
           overwrite: "auto",
         });
         gsap.to(adj, {
           brightness: 0,
           scale: 0,
-          duration: 0.6 + dist * 0.1,
-          delay: delay + 0.15,
+          duration: (0.6 + dist * 0.1) * this.settings.decayScale,
+          delay: delay + 0.15 * this.settings.decayScale,
           ease: "power2.out",
           overwrite: "auto",
         });

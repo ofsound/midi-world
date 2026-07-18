@@ -18,6 +18,28 @@ import {
 
 const BURST_SIZE = PARTICLE_BURST_SIZE;
 
+export interface ParticleStormSettings {
+  burstAmount: number;
+  lifetimeScale: number;
+  gravityStrength: number;
+  particleSize: number;
+  spreadScale: number;
+  speedScale: number;
+  launchLift: number;
+  cameraDrift: number;
+}
+
+export const DEFAULT_PARTICLE_STORM_SETTINGS: ParticleStormSettings = {
+  burstAmount: 1,
+  lifetimeScale: 1,
+  gravityStrength: 2,
+  particleSize: 1,
+  spreadScale: 1,
+  speedScale: 1,
+  launchLift: 3,
+  cameraDrift: 1,
+};
+
 export class ParticleStorm implements VisualizerScene {
   readonly id = "particle-storm";
   readonly name = "Particle Storm";
@@ -64,6 +86,19 @@ export class ParticleStorm implements VisualizerScene {
   private sizes = new Float32Array(MAX_PARTICLES);
   private nextIdx = 0;
   private activeIndices = new Set<number>();
+  private settings: ParticleStormSettings = {
+    ...DEFAULT_PARTICLE_STORM_SETTINGS,
+  };
+
+  setSettings(settings: ParticleStormSettings) {
+    if (settings.lifetimeScale !== this.settings.lifetimeScale) {
+      const lifetimeRatio = settings.lifetimeScale / this.settings.lifetimeScale;
+      for (const index of this.activeIndices) {
+        this.lifetimes[index] *= lifetimeRatio;
+      }
+    }
+    this.settings = { ...settings };
+  }
 
   init(canvas: HTMLCanvasElement, width: number, height: number) {
     this.renderer = new THREE.WebGLRenderer({
@@ -137,7 +172,7 @@ export class ParticleStorm implements VisualizerScene {
       );
     }
 
-    const gravity = -2 * intensity;
+    const gravity = -this.settings.gravityStrength * intensity;
 
     const toRemove: number[] = [];
     for (const i of this.activeIndices) {
@@ -170,12 +205,13 @@ export class ParticleStorm implements VisualizerScene {
     (colAttr as THREE.BufferAttribute).needsUpdate = true;
 
     if (this.material) {
-      this.material.size = 0.15 + sizeScale * 0.45;
+      this.material.size =
+        (0.15 + sizeScale * 0.45) * this.settings.particleSize;
     }
 
     const t = performance.now() * 0.0001;
-    this.camera.position.x = Math.sin(t) * 3;
-    this.camera.position.y = Math.cos(t * 0.7) * 2;
+    this.camera.position.x = Math.sin(t) * 3 * this.settings.cameraDrift;
+    this.camera.position.y = Math.cos(t * 0.7) * 2 * this.settings.cameraDrift;
     this.camera.lookAt(0, 0, 0);
 
     this.renderer.render(this.scene, this.camera);
@@ -203,31 +239,43 @@ export class ParticleStorm implements VisualizerScene {
     spread: number,
     velNorm: number,
   ) {
-    const count = Math.floor(BURST_SIZE * (0.5 + velNorm * 0.5));
+    const count = Math.min(
+      MAX_PARTICLES,
+      Math.floor(
+        BURST_SIZE * (0.5 + velNorm * 0.5) * this.settings.burstAmount,
+      ),
+    );
     const col = new THREE.Color().setHSL(hue, 0.8, 0.5 + velNorm * 0.3);
+    const adjustedSpread = spread * this.settings.spreadScale;
+    const adjustedSpeed = speed * this.settings.speedScale;
 
     for (let b = 0; b < count; b++) {
       const i = this.nextIdx;
       this.nextIdx = (this.nextIdx + 1) % MAX_PARTICLES;
 
       const i3 = i * 3;
-      this.positions[i3] = (Math.random() - 0.5) * 2 * spread;
-      this.positions[i3 + 1] = (Math.random() - 0.5) * 2 * spread;
-      this.positions[i3 + 2] = (Math.random() - 0.5) * 2 * spread;
+      this.positions[i3] = (Math.random() - 0.5) * 2 * adjustedSpread;
+      this.positions[i3 + 1] = (Math.random() - 0.5) * 2 * adjustedSpread;
+      this.positions[i3 + 2] = (Math.random() - 0.5) * 2 * adjustedSpread;
 
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
-      const r = speed * (1 + Math.random());
-      this.velocities[i3] = r * Math.sin(phi) * Math.cos(theta) * spread * 6;
+      const r = adjustedSpeed * (1 + Math.random());
+      this.velocities[i3] =
+        r * Math.sin(phi) * Math.cos(theta) * adjustedSpread * 6;
       this.velocities[i3 + 1] =
-        r * Math.sin(phi) * Math.sin(theta) * spread * 6 + 3;
-      this.velocities[i3 + 2] = r * Math.cos(phi) * spread * 4;
+        r * Math.sin(phi) * Math.sin(theta) * adjustedSpread * 6 +
+        this.settings.launchLift;
+      this.velocities[i3 + 2] = r * Math.cos(phi) * adjustedSpread * 4;
 
       this.colors[i3] = col.r + (Math.random() - 0.5) * 0.1;
       this.colors[i3 + 1] = col.g + (Math.random() - 0.5) * 0.1;
       this.colors[i3 + 2] = col.b + (Math.random() - 0.5) * 0.1;
 
-      this.lifetimes[i] = PARTICLE_LIFETIME * (0.5 + Math.random() * 0.5);
+      this.lifetimes[i] =
+        PARTICLE_LIFETIME *
+        (0.5 + Math.random() * 0.5) *
+        this.settings.lifetimeScale;
       this.ages[i] = 0;
       this.sizes[i] = sizeScale;
       this.activeIndices.add(i);

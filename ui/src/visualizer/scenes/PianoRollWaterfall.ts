@@ -1,9 +1,8 @@
 /**
  * PianoRollWaterfall — Canvas 2D + GSAP piano-roll style visualiser.
  *
- * Notes fall downward as coloured bars.  X = pitch (0–127), bar height
- * grows while held, colour = velocity brightness.  GSAP tweens smooth
- * entry glow and fade-out on release.
+ * Notes travel across the canvas as coloured bars. Pitch is laid out across
+ * the axis perpendicular to travel, while held duration grows along it.
  */
 
 import gsap from "gsap";
@@ -17,12 +16,44 @@ const NOTE_RANGE = NOTE_HI - NOTE_LO + 1;
 const SCROLL_SPEED = 120; // px per second
 const BAR_MAX_HISTORY = 600;
 
+export interface PianoRollSettings {
+  angle: number;
+  chroma: number;
+  durationScale: number;
+  noteHeight: number;
+  trailSeconds: number;
+  glow: number;
+  roundness: number;
+}
+
+export const DEFAULT_PIANO_ROLL_SETTINGS: PianoRollSettings = {
+  angle: 90,
+  chroma: 0,
+  durationScale: 1,
+  noteHeight: 1,
+  trailSeconds: 1.5,
+  glow: 0.55,
+  roundness: 0.3,
+};
+
+export const PIANO_ROLL_CHROMAS = [
+  {
+    name: "Spectrum",
+    hues: [0, 28, 52, 82, 118, 158, 188, 215, 245, 278, 310, 338],
+    saturation: 78,
+  },
+  { name: "Aurora", hues: [158, 184, 218, 266, 308], saturation: 76 },
+  { name: "Ember", hues: [350, 8, 22, 38, 54], saturation: 86 },
+  { name: "Glacier", hues: [178, 194, 212, 232, 264], saturation: 70 },
+  { name: "Acid", hues: [58, 82, 112, 154, 292], saturation: 88 },
+  { name: "Nocturne", hues: [220, 238, 258, 282, 322], saturation: 52 },
+] as const;
+
 interface Bar {
   note: number;
   velocity: number;
   y: number; // top edge (grows each frame while held)
   height: number;
-  hue: number;
   alpha: number;
   held: boolean;
   glowScale: number;
@@ -55,6 +86,11 @@ export class PianoRollWaterfall implements VisualizerScene {
   private lastNotes = new Set<number>();
   private canvas: HTMLCanvasElement | null = null;
   private contextLost = false;
+  private settings: PianoRollSettings = { ...DEFAULT_PIANO_ROLL_SETTINGS };
+
+  setSettings(settings: PianoRollSettings) {
+    this.settings = { ...settings };
+  }
 
   init(canvas: HTMLCanvasElement, width: number, height: number) {
     this.canvas = canvas;
@@ -99,20 +135,31 @@ export class PianoRollWaterfall implements VisualizerScene {
     const sizeScale = resolved.size ?? 1;
     const scroll = SCROLL_SPEED * speedMul * dt;
 
+    const angle = (this.settings.angle * Math.PI) / 180;
+    const travelX = Math.cos(angle);
+    const travelY = Math.sin(angle);
+    const pitchX = -travelY;
+    const pitchY = travelX;
+    const travelHalf =
+      (Math.abs(travelX) * this.w + Math.abs(travelY) * this.h) / 2;
+    const travelLength = travelHalf * 2;
+    const pitchLength =
+      Math.abs(pitchX) * this.w + Math.abs(pitchY) * this.h;
+    const laneWidth = pitchLength / NOTE_RANGE;
+    const startX = this.w / 2 - travelX * travelHalf;
+    const startY = this.h / 2 - travelY * travelHalf;
+
     const currentNotes = new Set(state.activeNotes.keys());
 
     // Detect new noteOns
     for (const note of currentNotes) {
       if (!this.lastNotes.has(note) && !this.heldBars.has(note)) {
         const active = state.activeNotes.get(note)!;
-        const pitchClass = note % 12;
-        const hue = pitchClass / 12;
         const bar: Bar = {
           note,
           velocity: active.velocity,
           y: 0,
           height: 2,
-          hue,
           alpha: 1,
           held: true,
           glowScale: 1.5,
@@ -132,7 +179,11 @@ export class PianoRollWaterfall implements VisualizerScene {
           bar.held = false;
           this.heldBars.delete(note);
           // GSAP fade out
-          gsap.to(bar, { alpha: 0.25, duration: 1.5, ease: "power1.out" });
+          gsap.to(bar, {
+            alpha: 0.08,
+            duration: this.settings.trailSeconds,
+            ease: "power1.out",
+          });
         }
       }
     }
@@ -142,7 +193,7 @@ export class PianoRollWaterfall implements VisualizerScene {
     for (const bar of this.bars) {
       if (bar.held) {
         // Grow bar while held
-        bar.height += scroll;
+        bar.height += scroll * this.settings.durationScale;
       } else {
         // Scroll the bar downward
         bar.y += scroll;
@@ -150,7 +201,10 @@ export class PianoRollWaterfall implements VisualizerScene {
     }
 
     // Remove off-screen bars
-    this.bars = this.bars.filter((b) => b.y < this.h + 20);
+    this.bars = this.bars.filter(
+      (bar) =>
+        bar.y < travelLength + 60 && (bar.held || bar.alpha > 0.085),
+    );
     if (this.bars.length > BAR_MAX_HISTORY) {
       this.bars.splice(0, this.bars.length - BAR_MAX_HISTORY);
     }
@@ -161,36 +215,68 @@ export class PianoRollWaterfall implements VisualizerScene {
     c.fillRect(0, 0, this.w, this.h);
 
     // Piano key guides (very subtle)
-    const colW = this.w / NOTE_RANGE;
     for (let n = NOTE_LO; n <= NOTE_HI; n++) {
       const isBlack = [1, 3, 6, 8, 10].includes(n % 12);
       if (isBlack) {
-        const x = (n - NOTE_LO) * colW;
+        const pitchOffset =
+          (n - NOTE_LO + 0.5 - NOTE_RANGE / 2) * laneWidth;
+        c.save();
+        c.setTransform(
+          pitchX,
+          pitchY,
+          travelX,
+          travelY,
+          startX + pitchX * pitchOffset,
+          startY + pitchY * pitchOffset,
+        );
         c.fillStyle = "rgba(255,255,255,0.02)";
-        c.fillRect(x, 0, colW, this.h);
+        c.fillRect(-laneWidth / 2, 0, laneWidth, travelLength);
+        c.restore();
       }
     }
 
     // Draw bars
     for (const bar of this.bars) {
-      const x = ((bar.note - NOTE_LO) / NOTE_RANGE) * this.w;
-      const barW = Math.max(colW * sizeScale, 3);
+      const pitchOffset =
+        (bar.note - NOTE_LO + 0.5 - NOTE_RANGE / 2) * laneWidth;
+      const barWidth = Math.max(
+        laneWidth * sizeScale * this.settings.noteHeight,
+        2,
+      );
       const velNorm = bar.velocity / 127;
+      const chroma =
+        PIANO_ROLL_CHROMAS[
+          this.settings.chroma % PIANO_ROLL_CHROMAS.length
+        ] ?? PIANO_ROLL_CHROMAS[0];
+      const hue = chroma.hues[bar.note % chroma.hues.length] ?? 0;
 
       // HSL to CSS
       const l = 35 + velNorm * 40; // 35–75% lightness
       c.globalAlpha = bar.alpha;
 
-      // Glow layer
-      if (bar.glowScale > 1.01) {
-        c.shadowColor = `hsl(${bar.hue * 360}, 80%, ${l}%)`;
-        c.shadowBlur = 12 * bar.glowScale;
-      } else {
-        c.shadowBlur = 0;
-      }
+      c.save();
+      c.setTransform(
+        pitchX,
+        pitchY,
+        travelX,
+        travelY,
+        startX + pitchX * pitchOffset,
+        startY + pitchY * pitchOffset,
+      );
 
-      c.fillStyle = `hsl(${bar.hue * 360}, 75%, ${l}%)`;
-      c.fillRect(x - barW / 2, bar.y, barW, Math.max(bar.height, 2));
+      // Glow layer
+      c.shadowColor = `hsl(${hue}, ${chroma.saturation}%, ${l}%)`;
+      c.shadowBlur =
+        this.settings.glow * 18 + Math.max(0, bar.glowScale - 1) * 14;
+
+      const barLength = Math.max(bar.height, 2);
+      const radius =
+        Math.min(barWidth, barLength) * 0.5 * this.settings.roundness;
+      c.fillStyle = `hsl(${hue}, ${chroma.saturation}%, ${l}%)`;
+      c.beginPath();
+      c.roundRect(-barWidth / 2, bar.y, barWidth, barLength, radius);
+      c.fill();
+      c.restore();
     }
 
     c.globalAlpha = 1;
